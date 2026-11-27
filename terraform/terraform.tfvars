@@ -1,0 +1,1 @@
+proxmox_api_token = "terraform@pve!OpenTofu=edb01c80-bad8-4c90-8ad8-1eada0bcefc3"
