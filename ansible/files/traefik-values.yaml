@@ -1,0 +1,50 @@
+---
+# Flying Nimbus MVP values for the Traefik Helm chart.
+# MetalLB provides the LoadBalancer VIP on VLAN 420.
+
+deployment:
+  replicas: 2
+
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - v-fn-worker1
+                - v-fn-worker2
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+
+providers:
+  kubernetesGateway:
+    enabled: true
+    statusAddress:
+      ip: 10.1.1.10
+
+gateway:
+  enabled: true
+  listeners:
+    web:
+      namespacePolicy:
+        from: All
+
+service:
+  spec:
+    type: LoadBalancer
+    loadBalancerIP: 10.1.1.10
+    externalTrafficPolicy: Cluster
+
+ports:
+  web:
+    exposedPort: 80
+  websecure:
+    exposedPort: 443

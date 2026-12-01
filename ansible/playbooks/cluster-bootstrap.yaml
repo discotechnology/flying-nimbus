@@ -1,0 +1,246 @@
+---
+- name: Initialize the Kubernetes control plane and install Calico
+  hosts: control_plane
+  become: true
+  gather_facts: true
+
+  vars:
+    controller_home: "{{ lookup('env', 'HOME') }}"
+
+  tasks:
+    - name: Read the installed kubeadm version
+      ansible.builtin.command:
+        cmd: kubeadm version -o short
+      register: kubeadm_version
+      changed_when: false
+
+    - name: Write the kubeadm initialization configuration
+      ansible.builtin.copy:
+        dest: /etc/kubernetes/kubeadm-config.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          apiVersion: kubeadm.k8s.io/v1beta4
+          kind: InitConfiguration
+          localAPIEndpoint:
+            advertiseAddress: 10.1.1.1
+            bindPort: 6443
+          nodeRegistration:
+            criSocket: unix:///run/containerd/containerd.sock
+            name: v-fn-controlplane
+          ---
+          apiVersion: kubeadm.k8s.io/v1beta4
+          kind: ClusterConfiguration
+          kubernetesVersion: {{ kubeadm_version.stdout | trim }}
+          networking:
+            podSubnet: {{ kubernetes_pod_cidr }}
+            serviceSubnet: {{ kubernetes_service_cidr }}
+            dnsDomain: cluster.local
+          apiServer:
+            certSANs:
+              - 10.1.1.1
+              - v-fn-controlplane
+              - v-fn-controlplane.nimbus.discotechnology.net
+
+    - name: Check whether the control plane is already initialized
+      ansible.builtin.stat:
+        path: /etc/kubernetes/admin.conf
+      register: control_plane_initialized
+
+    - name: Initialize the Kubernetes control plane
+      ansible.builtin.command:
+        cmd: kubeadm init --config /etc/kubernetes/kubeadm-config.yaml
+      when: not control_plane_initialized.stat.exists
+      register: kubeadm_init
+      changed_when: true
+
+    - name: Ensure the control-plane user's kubeconfig directory exists
+      ansible.builtin.file:
+        path: /home/ubuntu/.kube
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0700"
+
+    - name: Install admin kubeconfig for the ubuntu control-plane user
+      ansible.builtin.copy:
+        remote_src: true
+        src: /etc/kubernetes/admin.conf
+        dest: /home/ubuntu/.kube/config
+        owner: ubuntu
+        group: ubuntu
+        mode: "0600"
+
+    - name: Ensure the jumpbox kubeconfig directory exists
+      ansible.builtin.file:
+        path: "{{ controller_home }}/.kube"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+
+    - name: Copy the cluster admin kubeconfig to the jumpbox
+      ansible.builtin.fetch:
+        src: /etc/kubernetes/admin.conf
+        dest: "{{ controller_home }}/.kube/flying-nimbus.conf"
+        flat: true
+
+    - name: Set jumpbox kubeconfig permissions
+      ansible.builtin.file:
+        path: "{{ controller_home }}/.kube/flying-nimbus.conf"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+    - name: Download Calico CRDs
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/projectcalico/calico/{{ calico_version }}/manifests/v3_projectcalico_org.yaml"
+        dest: "/root/calico-crds-{{ calico_version }}.yaml"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Download the Tigera operator manifest
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/projectcalico/calico/{{ calico_version }}/manifests/tigera-operator.yaml"
+        dest: "/root/tigera-operator-{{ calico_version }}.yaml"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Write the minimal Calico installation custom resource
+      ansible.builtin.copy:
+        dest: /root/calico-custom-resources.yaml
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          apiVersion: operator.tigera.io/v1
+          kind: Installation
+          metadata:
+            name: default
+          spec:
+            variant: Calico
+            calicoNetwork:
+              bgp: Disabled
+              ipPools:
+                - name: default-ipv4-ippool
+                  blockSize: 26
+                  cidr: {{ kubernetes_pod_cidr }}
+                  encapsulation: VXLANCrossSubnet
+                  natOutgoing: Enabled
+                  nodeSelector: all()
+
+    - name: Install Calico CRDs
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf
+          create -f /root/calico-crds-{{ calico_version }}.yaml
+      register: calico_crds_result
+      changed_when: calico_crds_result.rc == 0
+      failed_when:
+        - calico_crds_result.rc != 0
+        - "'AlreadyExists' not in calico_crds_result.stderr"
+
+    - name: Install the Tigera operator
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf
+          create -f /root/tigera-operator-{{ calico_version }}.yaml
+      register: tigera_operator_result
+      changed_when: tigera_operator_result.rc == 0
+      failed_when:
+        - tigera_operator_result.rc != 0
+        - "'AlreadyExists' not in tigera_operator_result.stderr"
+
+    - name: Wait for the Tigera operator deployment
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf
+          -n tigera-operator rollout status deployment/tigera-operator --timeout=180s
+      register: tigera_operator_status
+      retries: 3
+      delay: 10
+      until: tigera_operator_status.rc == 0
+      changed_when: false
+
+    - name: Apply the Calico installation custom resource
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf
+          apply -f /root/calico-custom-resources.yaml
+      register: calico_installation_result
+      changed_when: >-
+        'created' in calico_installation_result.stdout or
+        'configured' in calico_installation_result.stdout
+
+    - name: Wait for Calico to become available
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf
+          wait --for=condition=Available tigerastatus/calico --timeout=600s
+      register: calico_status
+      retries: 3
+      delay: 20
+      until: calico_status.rc == 0
+      changed_when: false
+
+- name: Generate a worker join command
+  hosts: control_plane
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Create a worker join command
+      ansible.builtin.command:
+        cmd: kubeadm token create --print-join-command
+      register: worker_join_command
+      changed_when: false
+
+- name: Join worker nodes to the cluster
+  hosts: workers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Check whether the worker has already joined
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: worker_joined
+
+    - name: Join the worker to the control plane
+      ansible.builtin.command:
+        cmd: "{{ hostvars[groups['control_plane'][0]].worker_join_command.stdout | trim }} --cri-socket unix:///run/containerd/containerd.sock"
+      when: not worker_joined.stat.exists
+      args:
+        creates: /etc/kubernetes/kubelet.conf
+      register: kubeadm_join
+      changed_when: true
+
+- name: Verify all Kubernetes nodes are ready
+  hosts: control_plane
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Wait for every node to report Ready
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig /etc/kubernetes/admin.conf
+          wait --for=condition=Ready node --all --timeout=600s
+      register: nodes_ready
+      retries: 3
+      delay: 20
+      until: nodes_ready.rc == 0
+      changed_when: false
+
+    - name: Display cluster nodes
+      ansible.builtin.command:
+        cmd: kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o wide
+      register: cluster_nodes
+      changed_when: false
+
+    - name: Show cluster node status
+      ansible.builtin.debug:
+        var: cluster_nodes.stdout_lines

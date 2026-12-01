@@ -1,0 +1,34 @@
+all:
+  children:
+    kubernetes:
+      children:
+        control_plane:
+          hosts:
+            v-fn-controlplane:
+              ansible_host: 10.1.1.1
+              kubernetes_role: control_plane
+
+        workers:
+          hosts:
+            v-fn-worker1:
+              ansible_host: 10.1.1.2
+              kubernetes_role: worker
+            v-fn-worker2:
+              ansible_host: 10.1.1.3
+              kubernetes_role: worker
+
+      vars:
+        ansible_user: ubuntu
+        ansible_become: true
+        ansible_python_interpreter: /usr/bin/python3
+        kubernetes_dns_domain: nimbus.discotechnology.net
+        kubernetes_dns_server: 192.168.100.10
+        kubernetes_gateway: 10.1.1.254
+        kubernetes_network_cidr: 10.1.1.0/24
+        kubernetes_pod_cidr: 172.16.0.0/16
+        kubernetes_service_cidr: 172.17.0.0/16
+        kubernetes_cni: calico
+        calico_version: "v3.33.0"
+        kubernetes_minor_version: "1.37"
+        kubernetes_apt_repository: "https://pkgs.k8s.io/core:/stable:/v1.37/deb/"
+        kubernetes_container_runtime: containerd

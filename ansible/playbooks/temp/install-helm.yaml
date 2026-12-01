@@ -1,0 +1,53 @@
+---
+- name: Install Helm on the Flying Nimbus administration workstation
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+
+  vars:
+    helm_version: "v4.3.0"
+    helm_archive: "helm-{{ helm_version }}-linux-amd64.tar.gz"
+    helm_download_url: "https://get.helm.sh/{{ helm_archive }}"
+
+  tasks:
+    - name: Check whether Helm is already installed
+      ansible.builtin.command:
+        cmd: helm version --short
+      register: helm_version_check
+      changed_when: false
+      failed_when: false
+
+    - name: Download the pinned Helm release archive
+      ansible.builtin.get_url:
+        url: "{{ helm_download_url }}"
+        dest: "/tmp/{{ helm_archive }}"
+        mode: "0644"
+      when: helm_version_check.rc != 0
+
+    - name: Extract the pinned Helm release archive
+      ansible.builtin.unarchive:
+        src: "/tmp/{{ helm_archive }}"
+        dest: /tmp
+        remote_src: true
+      when: helm_version_check.rc != 0
+
+    - name: Install Helm on P-FN-LOOKOUT
+      ansible.builtin.copy:
+        src: /tmp/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        owner: root
+        group: root
+        mode: "0755"
+        remote_src: true
+      when: helm_version_check.rc != 0
+
+    - name: Report Helm version
+      ansible.builtin.command:
+        cmd: helm version --short
+      register: helm_version_result
+      changed_when: false
+
+    - name: Display Helm version
+      ansible.builtin.debug:
+        var: helm_version_result.stdout

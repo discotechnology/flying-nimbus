@@ -1,0 +1,74 @@
+---
+- name: Deploy the Docker Example Voting App
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    kubeconfig_path: "{{ lookup('env', 'HOME') }}/.kube/flying-nimbus.conf"
+    voting_namespace: voting
+    voting_manifest_file: "{{ playbook_dir }}/../files/voting-app.yaml"
+
+  tasks:
+    - name: Apply the voting application manifests
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }} apply --server-side
+          -f {{ voting_manifest_file }}
+      register: voting_apply_result
+      changed_when: >-
+        'created' in voting_apply_result.stdout or
+        'configured' in voting_apply_result.stdout
+
+    - name: Wait for Redis to become ready
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ voting_namespace }}
+          rollout status deployment/redis --timeout=600s
+      changed_when: false
+
+    - name: Wait for PostgreSQL to become ready
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ voting_namespace }}
+          rollout status deployment/db --timeout=600s
+      changed_when: false
+
+    - name: Wait for the voting worker to become ready
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ voting_namespace }}
+          rollout status deployment/worker --timeout=600s
+      changed_when: false
+
+    - name: Wait for the vote application to become ready
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ voting_namespace }}
+          rollout status deployment/vote --timeout=600s
+      changed_when: false
+
+    - name: Wait for the result application to become ready
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ voting_namespace }}
+          rollout status deployment/result --timeout=600s
+      changed_when: false
+
+    - name: Display voting application resources
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ voting_namespace }}
+          get pods,services,gateway,httproute
+      register: voting_resources_result
+      changed_when: false
+
+    - name: Display voting application status
+      ansible.builtin.debug:
+        var: voting_resources_result.stdout

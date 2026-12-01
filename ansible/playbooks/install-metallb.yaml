@@ -1,0 +1,73 @@
+---
+- name: Install and configure MetalLB for Flying Nimbus
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    kubeconfig_path: "{{ lookup('env', 'HOME') }}/.kube/flying-nimbus.conf"
+    metallb_chart_version: "0.16.2"
+    metallb_namespace: metallb-system
+    metallb_release_name: metallb
+    metallb_controller_deployment: "{{ metallb_release_name }}-controller"
+    metallb_config_file: "{{ playbook_dir }}/../files/metallb-config.yaml"
+
+  tasks:
+    - name: Add the official MetalLB Helm repository
+      ansible.builtin.command:
+        cmd: helm repo add metallb https://metallb.github.io/metallb --force-update
+      register: metallb_repo_result
+      changed_when: >-
+        'has been added' in metallb_repo_result.stdout or
+        'has been updated' in metallb_repo_result.stdout
+
+    - name: Update the MetalLB Helm repository index
+      ansible.builtin.command:
+        cmd: helm repo update metallb
+      changed_when: false
+
+    - name: Install or upgrade MetalLB
+      ansible.builtin.command:
+        cmd: >-
+          helm upgrade --install {{ metallb_release_name }} metallb/metallb
+          --namespace {{ metallb_namespace }}
+          --create-namespace
+          --version {{ metallb_chart_version }}
+          --kubeconfig {{ kubeconfig_path }}
+          --wait
+          --timeout 10m
+      register: metallb_install_result
+      changed_when: >-
+        'installed' in metallb_install_result.stdout or
+        'upgraded' in metallb_install_result.stdout
+
+    - name: Wait for the MetalLB controller to become ready
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ metallb_namespace }}
+          rollout status deployment/{{ metallb_controller_deployment }}
+          --timeout=600s
+      changed_when: false
+
+    - name: Apply the Flying Nimbus MetalLB address pool and advertisement
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }} apply --server-side
+          -f {{ metallb_config_file }}
+      register: metallb_config_result
+      changed_when: >-
+        'created' in metallb_config_result.stdout or
+        'configured' in metallb_config_result.stdout
+
+    - name: Display MetalLB configuration
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          get ipaddresspool,l2advertisement -n {{ metallb_namespace }}
+      register: metallb_resources_result
+      changed_when: false
+
+    - name: Display MetalLB resource details
+      ansible.builtin.debug:
+        var: metallb_resources_result.stdout

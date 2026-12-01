@@ -1,0 +1,17 @@
+---
+- name: Verify Flying Nimbus node connectivity
+  hosts: kubernetes
+  gather_facts: true
+  become: false
+
+  tasks:
+    - name: Confirm Ansible can reach the node
+      ansible.builtin.ping:
+
+    - name: Report node identity
+      ansible.builtin.debug:
+        msg:
+          - "Node: {{ inventory_hostname }}"
+          - "Address: {{ ansible_host }}"
+          - "Operating system: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "Kernel: {{ ansible_kernel }}"

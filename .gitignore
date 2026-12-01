@@ -11,3 +11,4 @@ terraform.tfvars
 # OpenTofu/Terraform plans can contain sensitive values.
 *.tfplan
 *.plan
+terraform/.terraform.lock.hcl

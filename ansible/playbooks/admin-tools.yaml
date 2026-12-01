@@ -1,0 +1,119 @@
+---
+- name: Install Flying Nimbus administration tools
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+
+  vars:
+    kubernetes_minor_version: "1.37"
+    kubernetes_apt_repository: "https://pkgs.k8s.io/core:/stable:/v1.37/deb/"
+    helm_version: "v4.3.0"
+    helm_archive: "helm-{{ helm_version }}-linux-amd64.tar.gz"
+    helm_download_url: "https://get.helm.sh/{{ helm_archive }}"
+
+  tasks:
+    - name: Install APT repository prerequisites
+      ansible.builtin.apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gpg
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Ensure the Kubernetes APT keyring directory exists
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Download the Kubernetes repository signing key
+      ansible.builtin.get_url:
+        url: "{{ kubernetes_apt_repository }}Release.key"
+        dest: /etc/apt/keyrings/kubernetes-release.key
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Convert the Kubernetes repository signing key
+      ansible.builtin.command:
+        cmd: >-
+          gpg --dearmor --yes
+          -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+          /etc/apt/keyrings/kubernetes-release.key
+      args:
+        creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+    - name: Configure the Kubernetes APT repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] {{ kubernetes_apt_repository }} /"
+        filename: kubernetes
+        state: present
+        update_cache: true
+
+    - name: Install kubectl on P-FN-LOOKOUT
+      ansible.builtin.apt:
+        name: kubectl
+        state: present
+
+    - name: Hold kubectl at the installed patch level
+      ansible.builtin.command:
+        cmd: apt-mark hold kubectl
+      register: kubectl_package_hold
+      changed_when: "'already set to hold' not in kubectl_package_hold.stdout"
+
+    - name: Report kubectl version
+      ansible.builtin.command:
+        cmd: kubectl version --client
+      register: kubectl_version
+      changed_when: false
+
+    - name: Display kubectl version
+      ansible.builtin.debug:
+        var: kubectl_version.stdout
+
+    - name: Check whether Helm is already installed
+      ansible.builtin.command:
+        cmd: helm version --short
+      register: helm_version_check
+      changed_when: false
+      failed_when: false
+
+    - name: Download the pinned Helm release archive
+      ansible.builtin.get_url:
+        url: "{{ helm_download_url }}"
+        dest: "/tmp/{{ helm_archive }}"
+        mode: "0644"
+      when: helm_version_check.rc != 0
+
+    - name: Extract the pinned Helm release archive
+      ansible.builtin.unarchive:
+        src: "/tmp/{{ helm_archive }}"
+        dest: /tmp
+        remote_src: true
+      when: helm_version_check.rc != 0
+
+    - name: Install Helm on P-FN-LOOKOUT
+      ansible.builtin.copy:
+        src: /tmp/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        owner: root
+        group: root
+        mode: "0755"
+        remote_src: true
+      when: helm_version_check.rc != 0
+
+    - name: Report Helm version
+      ansible.builtin.command:
+        cmd: helm version --short
+      register: helm_version_result
+      changed_when: false
+
+    - name: Display Helm version
+      ansible.builtin.debug:
+        var: helm_version_result.stdout

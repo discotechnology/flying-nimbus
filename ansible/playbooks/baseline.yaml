@@ -1,0 +1,208 @@
+---
+- name: Prepare Ubuntu nodes for Kubernetes
+  hosts: kubernetes
+  become: true
+  gather_facts: true
+
+  handlers:
+    - name: Restart containerd
+      ansible.builtin.systemd:
+        name: containerd
+        state: restarted
+        enabled: true
+
+    - name: Restart chrony
+      ansible.builtin.systemd:
+        name: chrony
+        state: restarted
+        enabled: true
+
+  tasks:
+    - name: Set the node hostname
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: Add Flying Nimbus node names to /etc/hosts
+      ansible.builtin.blockinfile:
+        path: /etc/hosts
+        marker: "# {mark} FLYING NIMBUS KUBERNETES HOSTS"
+        block: |
+          10.1.1.1 v-fn-controlplane.nimbus.discotechnology.net v-fn-controlplane
+          10.1.1.2 v-fn-worker1.nimbus.discotechnology.net v-fn-worker1
+          10.1.1.3 v-fn-worker2.nimbus.discotechnology.net v-fn-worker2
+
+    - name: Disable active swap immediately
+      ansible.builtin.command:
+        cmd: swapoff -a
+      when: ansible_swaptotal_mb | int > 0
+      changed_when: true
+
+    - name: Disable swap entries in fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^\s*([^#]\S+\s+\S+\s+swap\s+.*)$'
+        replace: '# \1'
+
+    - name: Install baseline and Kubernetes prerequisites
+      ansible.builtin.apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - chrony
+          - conntrack
+          - containerd
+          - curl
+          - ebtables
+          - ethtool
+          - gpg
+          - iproute2
+          - iptables
+          - socat
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Ensure required kernel modules are configured
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/kubernetes.conf
+        content: |
+          overlay
+          br_netfilter
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Load overlay kernel module
+      ansible.builtin.modprobe:
+        name: overlay
+        state: present
+
+    - name: Load br_netfilter kernel module
+      ansible.builtin.modprobe:
+        name: br_netfilter
+        state: present
+
+    - name: Configure Kubernetes networking sysctls
+      ansible.builtin.sysctl:
+        name: "{{ item.name }}"
+        value: "{{ item.value }}"
+        sysctl_file: /etc/sysctl.d/99-kubernetes.conf
+        state: present
+        reload: true
+      loop:
+        - name: net.bridge.bridge-nf-call-iptables
+          value: "1"
+        - name: net.bridge.bridge-nf-call-ip6tables
+          value: "1"
+        - name: net.ipv4.ip_forward
+          value: "1"
+
+    - name: Generate the default containerd configuration
+      ansible.builtin.command:
+        cmd: containerd config default
+      register: containerd_default_config
+      changed_when: false
+
+    - name: Ensure the containerd configuration directory exists
+      ansible.builtin.file:
+        path: /etc/containerd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Configure containerd to use systemd cgroups
+      ansible.builtin.copy:
+        dest: /etc/containerd/config.toml
+        content: "{{ containerd_default_config.stdout | regex_replace('SystemdCgroup = false', 'SystemdCgroup = true') }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart containerd
+
+    - name: Configure chrony to use P-FN-LOOKOUT
+      ansible.builtin.copy:
+        dest: /etc/chrony/conf.d/flying-nimbus.conf
+        content: |
+          server {{ kubernetes_dns_server }} iburst
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart chrony
+
+    - name: Ensure containerd is enabled and running
+      ansible.builtin.systemd:
+        name: containerd
+        state: started
+        enabled: true
+
+    - name: Ensure chrony is enabled and running
+      ansible.builtin.systemd:
+        name: chrony
+        state: started
+        enabled: true
+
+    - name: Create the Kubernetes APT keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Download the Kubernetes repository signing key
+      ansible.builtin.get_url:
+        url: "{{ kubernetes_apt_repository }}Release.key"
+        dest: /etc/apt/keyrings/kubernetes-release.key
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Convert the Kubernetes repository signing key
+      ansible.builtin.command:
+        cmd: >-
+          gpg --dearmor --yes
+          -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+          /etc/apt/keyrings/kubernetes-release.key
+      args:
+        creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+    - name: Configure the Kubernetes APT repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] {{ kubernetes_apt_repository }} /"
+        filename: kubernetes
+        state: present
+        update_cache: true
+
+    - name: Install kubelet, kubeadm, and kubectl from the pinned minor series
+      ansible.builtin.apt:
+        name:
+          - kubelet
+          - kubeadm
+          - kubectl
+        state: present
+
+    - name: Hold Kubernetes packages at the installed patch level
+      ansible.builtin.command:
+        cmd: apt-mark hold kubelet kubeadm kubectl
+      register: kubernetes_package_hold
+      changed_when: "'already set to hold' not in kubernetes_package_hold.stdout"
+
+    - name: Enable kubelet for cluster initialization
+      ansible.builtin.systemd:
+        name: kubelet
+        enabled: true
+
+    - name: Report installed Kubernetes versions
+      ansible.builtin.shell: |
+        set -o pipefail
+        dpkg-query -W -f='${binary:Package} ${Version}\n' kubeadm kubelet kubectl
+        containerd --version
+      args:
+        executable: /bin/bash
+      register: kubernetes_versions
+      changed_when: false
+
+    - name: Display installed Kubernetes versions
+      ansible.builtin.debug:
+        var: kubernetes_versions.stdout_lines

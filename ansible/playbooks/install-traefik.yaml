@@ -1,0 +1,102 @@
+---
+- name: Install Traefik ingress controller with Gateway API
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    kubeconfig_path: "{{ lookup('env', 'HOME') }}/.kube/flying-nimbus.conf"
+    gateway_api_version: "v1.7.0"
+    gateway_api_manifest_url: "https://github.com/kubernetes-sigs/gateway-api/releases/download/{{ gateway_api_version }}/standard-install.yaml"
+    traefik_chart_version: "43.0.0"
+    traefik_namespace: traefik
+    traefik_release_name: traefik
+    traefik_vip: 10.1.1.10
+    traefik_values_file: "{{ playbook_dir }}/../files/traefik-values.yaml"
+
+  tasks:
+    - name: Install the Gateway API standard CRDs
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }} apply --server-side
+          -f {{ gateway_api_manifest_url }}
+      register: gateway_api_crds_result
+      changed_when: >-
+        'created' in gateway_api_crds_result.stdout or
+        'configured' in gateway_api_crds_result.stdout
+
+    - name: Add the official Traefik Helm repository
+      ansible.builtin.command:
+        cmd: helm repo add traefik https://traefik.github.io/charts --force-update
+      register: traefik_repo_result
+      changed_when: >-
+        'has been added' in traefik_repo_result.stdout or
+        'has been updated' in traefik_repo_result.stdout
+
+    - name: Update the Traefik Helm repository index
+      ansible.builtin.command:
+        cmd: helm repo update traefik
+      changed_when: false
+
+    - name: Install or upgrade Traefik
+      ansible.builtin.command:
+        cmd: >-
+          helm upgrade --install {{ traefik_release_name }} traefik/traefik
+          --namespace {{ traefik_namespace }}
+          --create-namespace
+          --version {{ traefik_chart_version }}
+          --values {{ traefik_values_file }}
+          --kubeconfig {{ kubeconfig_path }}
+          --wait
+          --timeout 10m
+      register: traefik_install_result
+      changed_when: >-
+        'installed' in traefik_install_result.stdout or
+        'upgraded' in traefik_install_result.stdout
+
+    - name: Wait for the Traefik deployment to become ready
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ traefik_namespace }}
+          rollout status deployment/{{ traefik_release_name }} --timeout=600s
+      changed_when: false
+
+    - name: Wait for MetalLB to assign the Traefik VIP
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ traefik_namespace }}
+          get service {{ traefik_release_name }}
+          -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
+      register: traefik_vip_result
+      until: traefik_vip_result.stdout == traefik_vip
+      retries: 30
+      delay: 10
+      changed_when: false
+
+    - name: Display Traefik service endpoints
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          --namespace {{ traefik_namespace }}
+          get service {{ traefik_release_name }}
+          -o wide
+      register: traefik_service_result
+      changed_when: false
+
+    - name: Display Traefik service details
+      ansible.builtin.debug:
+        var: traefik_service_result.stdout
+
+    - name: Display Gateway API resources
+      ansible.builtin.command:
+        cmd: >-
+          kubectl --kubeconfig {{ kubeconfig_path }}
+          get gatewayclass,gateway -A
+      register: gateway_api_resources_result
+      changed_when: false
+
+    - name: Display Gateway API resource details
+      ansible.builtin.debug:
+        var: gateway_api_resources_result.stdout
