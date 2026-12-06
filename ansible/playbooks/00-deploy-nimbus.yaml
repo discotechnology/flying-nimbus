@@ -1,0 +1,8 @@
+---
+- import_playbook: 10-connectivity.yaml
+- import_playbook: 20-baseline.yaml
+- import_playbook: 30-cluster-bootstrap.yaml
+- import_playbook: 40-admin-tools.yaml
+- import_playbook: 50-install-metallb.yaml
+- import_playbook: 60-install-traefik.yaml
+- import_playbook: 70-deploy-voting-app.yaml
