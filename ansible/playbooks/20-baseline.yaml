@@ -61,6 +61,10 @@
         state: present
         update_cache: true
         cache_valid_time: 3600
+      register: baseline_prerequisites_result
+      retries: 5
+      delay: 30
+      until: baseline_prerequisites_result is succeeded
 
     - name: Ensure required kernel modules are configured
       ansible.builtin.copy:
