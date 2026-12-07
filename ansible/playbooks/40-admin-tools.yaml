@@ -11,6 +11,9 @@
     helm_version: "v4.3.0"
     helm_archive: "helm-{{ helm_version }}-linux-amd64.tar.gz"
     helm_download_url: "https://get.helm.sh/{{ helm_archive }}"
+    controller_home: "{{ lookup('env', 'HOME') }}"
+    kubeconfig_source: "{{ controller_home }}/.kube/flying-nimbus.conf"
+    kubeconfig_path: "{{ controller_home }}/.kube/config"
 
   tasks:
     - name: Install APT repository prerequisites
@@ -66,6 +69,37 @@
         cmd: apt-mark hold kubectl
       register: kubectl_package_hold
       changed_when: "'already set to hold' not in kubectl_package_hold.stdout"
+
+    - name: Ensure the persistent kubectl configuration directory exists
+      ansible.builtin.file:
+        path: "{{ controller_home }}/.kube"
+        state: directory
+        mode: "0700"
+      become: false
+
+    - name: Verify the cluster kubeconfig was fetched to the jumpbox
+      ansible.builtin.stat:
+        path: "{{ kubeconfig_source }}"
+      register: fetched_kubeconfig
+      become: false
+
+    - name: Require the fetched cluster kubeconfig
+      ansible.builtin.assert:
+        that:
+          - fetched_kubeconfig.stat.exists
+          - fetched_kubeconfig.stat.isreg
+        fail_msg: >-
+          {{ kubeconfig_source }} is missing. Run 30-cluster-bootstrap.yaml
+          successfully before running 40-admin-tools.yaml.
+      become: false
+
+    - name: Install the persistent default kubectl configuration
+      ansible.builtin.copy:
+        src: "{{ kubeconfig_source }}"
+        dest: "{{ kubeconfig_path }}"
+        remote_src: true
+        mode: "0600"
+      become: false
 
     - name: Report kubectl version
       ansible.builtin.command:

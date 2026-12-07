@@ -5,7 +5,7 @@
   gather_facts: false
 
   vars:
-    kubeconfig_path: "{{ lookup('env', 'HOME') }}/.kube/flying-nimbus.conf"
+    kubeconfig_path: "{{ lookup('env', 'HOME') }}/.kube/config"
     voting_namespace: voting
     voting_manifest_file: "{{ playbook_dir }}/../files/voting-app.yaml"
 

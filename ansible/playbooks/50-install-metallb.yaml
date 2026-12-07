@@ -5,7 +5,7 @@
   gather_facts: false
 
   vars:
-    kubeconfig_path: "{{ lookup('env', 'HOME') }}/.kube/flying-nimbus.conf"
+    kubeconfig_path: "{{ lookup('env', 'HOME') }}/.kube/config"
     metallb_chart_version: "0.16.2"
     metallb_namespace: metallb-system
     metallb_release_name: metallb

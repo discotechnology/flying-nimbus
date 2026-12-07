@@ -5,7 +5,7 @@
   gather_facts: false
 
   vars:
-    kubeconfig_path: "{{ lookup('env', 'HOME') }}/.kube/flying-nimbus.conf"
+    kubeconfig_path: "{{ lookup('env', 'HOME') }}/.kube/config"
     gateway_api_version: "v1.7.0"
     gateway_api_manifest_url: "https://github.com/kubernetes-sigs/gateway-api/releases/download/{{ gateway_api_version }}/standard-install.yaml"
     traefik_chart_version: "43.0.0"
