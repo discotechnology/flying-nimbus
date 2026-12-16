@@ -1,12 +1,23 @@
 ---
 - name: Verify Flying Nimbus node connectivity
   hosts: kubernetes
-  gather_facts: true
+  gather_facts: false
   become: false
 
   tasks:
+    - name: Gather node facts
+      ansible.builtin.setup:
+      register: node_facts_result
+      retries: 3
+      delay: 5
+      until: node_facts_result is succeeded
+
     - name: Confirm Ansible can reach the node
       ansible.builtin.ping:
+      register: connectivity_result
+      retries: 3
+      delay: 5
+      until: connectivity_result is succeeded
 
     - name: Report node identity
       ansible.builtin.debug:
